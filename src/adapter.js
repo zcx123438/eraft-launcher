@@ -1,5 +1,6 @@
 // ecraft launcher - 平台适配层
-// 在 Electron 渲染进程（nodeIntegration）与 Capacitor/浏览器（安卓 WebView）之间统一能力
+// Electron 渲染进程：网络/Java/解压/进程全部委托主进程（无 CORS 限制）
+// Capacitor / 浏览器：保留 WebView 实现
 (function () {
   const isElectron = !!(window.process && window.process.versions && window.process.versions.node);
 
@@ -8,16 +9,22 @@
     const fsp = require('fs/promises');
     const path = require('path');
     const crypto = require('crypto');
+    let dlSeq = 0;
+    const dlWaiters = new Map();
+    window.ecNative.on('ec:net-progress', ({ id, got, total }) => {
+      const cb = dlWaiters.get(id);
+      if (cb && total) cb(got, total);
+    });
 
     window.ECraftAdapter = {
       kind: 'electron',
-      platform: window.process.platform, // win32 | darwin | linux
+      isElectron: true,
+      platform: window.process.platform,
       sep: path.sep,
       join: (...p) => path.join(...p),
       dirname: path.dirname,
-      async getEnv() {
-        return await window.ecNative.invoke('ec:platform');
-      },
+      async getEnv() { return await window.ecNative.invoke('ec:platform'); },
+
       async ensureDir(dir) { await fsp.mkdir(dir, { recursive: true }); },
       async exists(p) { try { await fsp.access(p); return true; } catch { return false; } },
       async writeFile(p, data) {
@@ -35,47 +42,53 @@
           return items.filter(i => i.isDirectory()).map(i => i.name);
         } catch { return []; }
       },
-      async unzipJar(jarPath, destDir) { await this._unzip(jarPath, destDir); },
-      async _unzip(jarPath, destDir) {
-        // 简易 zip 提取（JAR = ZIP），用于 natives
-        const { execSync } = require('child_process');
-        await this.ensureDir(destDir);
-        if (this.platform === 'win32') {
-          const ps = `Expand-Archive -Force -LiteralPath '${jarPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}'`;
-          execSync(`powershell -NoProfile -Command "${ps}"`, { stdio: 'ignore' });
-        } else {
-          execSync(`unzip -o -q '${jarPath.replace(/'/g, `'\\''`)}' -d '${destDir.replace(/'/g, `'\\''`)}'`, { stdio: 'ignore' });
-        }
+
+      // 网络：主进程执行，彻底避免 file:// 跨域失败
+      async fetchJSON(urls) {
+        return await window.ecNative.invoke('ec:net-json', { urls: Array.isArray(urls) ? urls : [urls] });
       },
-      async md5hex(str) {
-        return crypto.createHash('md5').update(str, 'utf8').digest('hex');
+      async fetchBuf(urls, onChunk) {
+        // 小文件（JSON / 索引）走内存；大文件请用 download
+        const id = 'dl' + (++dlSeq);
+        if (onChunk) dlWaiters.set(id, onChunk);
+        try {
+          const tmp = path.join(require('os').tmpdir(), 'ecraft-' + id + '.tmp');
+          await window.ecNative.invoke('ec:net-download', { urls: Array.isArray(urls) ? urls : [urls], dest: tmp, id });
+          const b = await fsp.readFile(tmp);
+          try { await fsp.unlink(tmp); } catch {}
+          return b;
+        } finally { dlWaiters.delete(id); }
       },
-      async fetchBuf(url, onChunk) {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`HTTP ${res.status} ${url}`);
-        const total = Number(res.headers.get('content-length')) || 0;
-        const reader = res.body.getReader();
-        const chunks = []; let got = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          chunks.push(value); got += value.length;
-          if (onChunk && total) onChunk(got, total);
-        }
-        return Buffer.concat(chunks);
+      async download(urls, dest, onChunk) {
+        const id = 'dl' + (++dlSeq);
+        if (onChunk) dlWaiters.set(id, onChunk);
+        try {
+          return await window.ecNative.invoke('ec:net-download', {
+            urls: Array.isArray(urls) ? urls : [urls], dest, id
+          });
+        } finally { dlWaiters.delete(id); }
       },
+
+      async unzipJar(jarPath, destDir) {
+        return await window.ecNative.invoke('ec:unzip', { jarPath, destDir });
+      },
+      async md5hex(str) { return crypto.createHash('md5').update(str, 'utf8').digest('hex'); },
+
+      async ensureJava(needMajor, gameRoot, onStatus) {
+        return await window.ecNative.invoke('ec:java-ensure', { needMajor, gameRoot });
+      },
+      async javaProbe(p) { return await window.ecNative.invoke('ec:java-probe', p); },
       async pickJava() { return await window.ecNative.invoke('ec:pick-java'); },
       async spawnGame(cmd, cwd) { return await window.ecNative.invoke('ec:spawn', { cmd, cwd }); },
       onGameLog(cb) { window.ecNative.on('ec:game-log', d => cb(String(d))); },
       onGameExit(cb) { window.ecNative.on('ec:game-exit', code => cb(code)); },
+      onJavaStatus(cb) { window.ecNative.on('ec:java-status', t => cb(String(t))); },
       win(action) { if (window.ecNative) window.ecNative.invoke('ec:window', action); },
       reveal(p) { return window.ecNative.invoke('ec:reveal', p); }
     };
   } else {
-    // 安卓 / 浏览器：使用 Capacitor Filesystem 插件
     const Cap = () => window.Capacitor && window.Capacitor.Plugins;
     const FS = () => { const p = Cap().Filesystem; if (!p) throw new Error('Filesystem 插件不可用'); return p; };
-    // 平台识别：iOS 使用「文件」App 可见的 Documents 目录；安卓使用应用专属外部目录（引擎 DIR_GAME_HOME）
     const PLATFORM = (window.Capacitor && window.Capacitor.getPlatform) ? window.Capacitor.getPlatform() : 'android';
     const IS_IOS = PLATFORM === 'ios';
     const BASE = '.minecraft';
@@ -83,16 +96,15 @@
 
     window.ECraftAdapter = {
       kind: 'web',
+      isElectron: false,
       platform: PLATFORM,
       sep: '/',
       join: (...p) => p.join('/').replace(/\/+/g, '/'),
       dirname: p => p.split('/').slice(0, -1).join('/'),
-      async getEnv() {
-        return { platform: PLATFORM, isElectron: false, home: '/data', gameRoot: BASE };
-      },
+      async getEnv() { return { platform: PLATFORM, isElectron: false, home: '/data', gameRoot: BASE }; },
       async ensureDir(dir) {
         const rel = dir.startsWith(BASE + '/') ? dir.slice(BASE.length + 1) : dir;
-        try { await FS().mkdir({ path: rel, directory: DIR, recursive: true }); } catch (e) { /* 已存在 */ }
+        try { await FS().mkdir({ path: rel, directory: DIR, recursive: true }); } catch {}
       },
       async exists(p) {
         const rel = p.startsWith(BASE + '/') ? p.slice(BASE.length + 1) : p;
@@ -118,10 +130,7 @@
         for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
         return u8;
       },
-      async readText(p) {
-        const u8 = await this.readFile(p);
-        return new TextDecoder().decode(u8);
-      },
+      async readText(p) { return new TextDecoder().decode(await this.readFile(p)); },
       async readJSON(p) { return JSON.parse(await this.readText(p)); },
       async writeJSON(p, o) { await this.writeText(p, JSON.stringify(o, null, 2)); },
       async listDir(p) {
@@ -131,34 +140,51 @@
           return (r.files || []).filter(f => f.type === 'directory').map(f => f.name);
         } catch { return []; }
       },
-      async unzipJar() { /* 安卓端暂不支持启动，无需提取 natives */ },
-      async md5hex(str) {
-        // 离线 UUID 用：MD5（Capacitor 环境无 crypto 原生 md5，用纯 JS 实现）
-        return window.jsMd5(str);
-      },
-      async fetchBuf(url, onChunk) {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`HTTP ${res.status} ${url}`);
-        const total = Number(res.headers.get('content-length')) || 0;
-        const reader = res.body.getReader();
-        const chunks = []; let got = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          chunks.push(value); got += value.length;
-          if (onChunk && total) onChunk(got, total);
+      async unzipJar() {},
+      async md5hex(str) { return window.jsMd5(str); },
+      async fetchJSON(urls) {
+        const list = Array.isArray(urls) ? urls : [urls];
+        let last;
+        for (const u of list) {
+          try { const r = await fetch(u); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }
+          catch (e) { last = e; }
         }
-        const all = new Uint8Array(got);
-        let off = 0;
-        for (const c of chunks) { all.set(c, off); off += c.length; }
-        return all;
+        throw last;
       },
+      async fetchBuf(urls, onChunk) {
+        const list = Array.isArray(urls) ? urls : [urls];
+        let last;
+        for (const u of list) {
+          try {
+            const res = await fetch(u);
+            if (!res.ok) throw new Error(`HTTP ${res.status} ${u}`);
+            const total = Number(res.headers.get('content-length')) || 0;
+            const reader = res.body.getReader();
+            const chunks = []; let got = 0;
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              chunks.push(value); got += value.length;
+              if (onChunk && total) onChunk(got, total);
+            }
+            const all = new Uint8Array(got);
+            let off = 0;
+            for (const c of chunks) { all.set(c, off); off += c.length; }
+            return all;
+          } catch (e) { last = e; }
+        }
+        throw last || new Error('下载失败');
+      },
+      async download(urls, dest, onChunk) {
+        const buf = await this.fetchBuf(urls, onChunk);
+        await this.writeFile(dest, buf);
+        return { size: buf.length, path: dest };
+      },
+      async ensureJava() { return null; },
+      async javaProbe() { return 0; },
       async pickJava() { return null; },
       async spawnGame(versionId, username) {
-        if (IS_IOS) {
-          throw new Error('iOS 端暂不支持内置启动：请安装 PojavLauncher iOS（AltStore/TrollStore 侧载），游戏文件已在「文件」App → ecraft launcher → .minecraft 中，可直接导入使用');
-        }
-        // 走原生引擎（Pojav 内核）启动游戏
+        if (IS_IOS) throw new Error('iOS 端暂不支持内置启动：请用 PojavLauncher iOS 侧载，游戏文件在「文件」App → ecraft launcher → .minecraft');
         const g = Cap().EcraftGame;
         if (!g) throw new Error('原生游戏引擎不可用（请更新安装包）');
         return await g.launch({ versionId, username: username || 'Steve' });
@@ -168,7 +194,7 @@
         if (!g) return null;
         try { return (await g.gameDir()).path; } catch { return null; }
       },
-      onGameLog() {}, onGameExit() {},
+      onGameLog() {}, onGameExit() {}, onJavaStatus() {},
       win() {}, reveal() {}
     };
   }

@@ -156,20 +156,19 @@
     };
     saveSettings({ ...s, lastVersion: id, username });
     try {
-      if ((A.platform === 'android' || A.platform === 'ios') && A.spawnGame && !A.isElectron) {
-        // 安卓端：交给原生引擎（Pojav 内核）渲染启动
-        hideProgress();
+      if (!A.isElectron && (A.platform === 'android' || A.platform === 'ios')) {
+        // 移动端：交给原生引擎
         setProgress('正在进入游戏', 1, 1, '引擎启动中，请稍候…');
         await A.spawnGame(id, username);
         toast(`游戏启动中（${username}）`);
       } else {
+        const log = line => { $('#log').textContent += line + '\n'; $('#log').scrollTop = 1e9; };
         await C.launch(id, A, env.gameRoot, opts,
-          p => setProgress('启动准备 · ' + p.stage, p.done, p.total, p.text),
-          line => { $('#log').textContent += line + '\n'; $('#log').scrollTop = 1e9; }
+          p => setProgress(p.stage, p.done, p.total, p.text), log, null
         );
         toast(`游戏已启动（${username}）`);
         hideProgress();
-        setProgress('游戏运行中', 1, 1, 'Minecraft 窗口应已弹出');
+        setProgress('游戏运行中', 1, 1, 'Minecraft 窗口应已弹出；若未出现请查看下方日志');
       }
     } catch (e) {
       toast('启动失败：' + e.message, 5000);
@@ -184,8 +183,14 @@
 
   A.onGameLog && A.onGameLog(d => {
     $('#log-card').style.display = '';
-    $('#log').textContent += d + '\n';
+    $('#log').textContent += d;
     $('#log').scrollTop = 1e9;
+  });
+  A.onJavaStatus && A.onJavaStatus(t => {
+    $('#log-card').style.display = '';
+    $('#log').textContent += '[Java] ' + t + '\n';
+    $('#log').scrollTop = 1e9;
+    setProgress('准备 Java 运行环境', 0, 1, t);
   });
   A.onGameExit && A.onGameExit(code => {
     setProgress('游戏已退出', 1, 1, '退出码 ' + code);
@@ -220,15 +225,11 @@
     $('#username').value = s.username || 'Steve';
     $('#set-username').value = s.username || 'Steve';
     $('#set-java').value = s.javaPath || '';
-    if (env.platform !== 'win32' && !s.javaPath) {
-      $('#java-hint').textContent = '提示：macOS 可执行 brew install openjdk@17，或留空使用系统 java（需 Java 8+）';
-    }
+    $('#java-hint').textContent = '无需手动安装：启动器会自动检测系统 Java，缺失时自动下载匹配版本（1.18+ 用 Java 17，1.20.5+ 用 Java 21）。也可手动指定。';
     await refreshInstalled();
     await loadVersions();
     if (A.kind === 'web') {
-      const li = document.createElement('li');
-      // 安卓端提示
-      toast('安卓版：支持浏览与下载管理，游戏启动请使用 Windows / macOS 版');
+      toast('移动端：可下载管理游戏文件，启动请使用内置引擎');
     }
   })();
 })();

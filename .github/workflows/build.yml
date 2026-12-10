@@ -134,7 +134,7 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R ios/App/build/Build/Products/Release-iphoneos/App.app Payload/
-          zip -qry ecraft-launcher-2.2.0-ios-unsigned.ipa Payload
+          zip -qry ecraft-launcher-2.3.0-ios-unsigned.ipa Payload
           ls -lh *.ipa
 
       - name: 上传构建产物

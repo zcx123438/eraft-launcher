@@ -1,16 +1,22 @@
 # ecraft launcher
 
 跨平台 Minecraft 启动器，PCL（Plain Craft Launcher）风格界面 + 自研跨平台内核。
-支持 **Windows / macOS / Android** 三端，内置 BMCLAPI 国内镜像下载加速。
+支持 **Windows / macOS / Linux / Android / iOS**，内置 BMCLAPI 国内镜像下载加速。
 
 > 说明：PCL2 原版是闭源的 Windows 程序，无法直接作为安卓 / macOS 的内核，
 > 因此本项目采用「PCL 风格 UI + 自研内核」的实现方式，交互与视觉向 PCL 看齐。
 
+> **v2.3.0 重要修复（可用性）**：此前版本从 `file://` 页面直接发跨域请求，被 CORS 拦截，
+> 导致游戏文件下载不下来、无法真正启动。v2.3.0 起所有网络请求改由 Electron 主进程执行
+> （无跨域限制），并新增 **Java 自动探测 / 自动安装**，开箱即可启动游戏。
+
 ## 功能
 
 - 📋 获取全部 Minecraft 官方版本（正式版 / 快照 / 历史版本）
-- ⬇️ 一键自动下载：客户端 jar、依赖库（libraries）、资源文件（assets），支持 SHA1 校验目录结构
-- 🪞 BMCLAPI 国内镜像加速，失败自动回退 Mojang 官方源
+- ⬇️ 一键自动下载：客户端 jar、依赖库（libraries）、natives、资源文件（assets）
+- 🪞 BMCLAPI 国内镜像加速，失败自动回退 Mojang 官方源；下载走主进程通道，不受 CORS 限制
+- ☕ **Java 自动准备**：按版本需求（1.18+ 用 Java 17、1.20.5+ 用 Java 21）自动检测系统 Java，
+  缺失时从国内镜像自动下载 JRE，无需手动安装
 - 🎮 一键启动游戏（离线登录模式，离线 UUID 与官方算法一致）
 - 🧩 自动处理版本继承（Forge/整合包式 `inheritsFrom`）、natives 提取、JVM 参数与内存配置
 - 🖥 PCL 风格 UI：侧边栏导航、卡片式布局、自绘标题栏
@@ -25,8 +31,9 @@
 
 | 平台 | 状态 | 说明 |
 | --- | --- | --- |
-| Windows | ✅ 完整可用 | NSIS 安装包 + 便携版，自动下载 + 启动 |
-| macOS | ✅ 完整可用 | DMG，自动下载 + 启动（需系统已装 Java 或在设置中指定路径） |
+| Windows | ✅ 完整可用 | NSIS 安装包 + 便携版，自动下载 + **自动准备 Java** + 启动 |
+| macOS | ✅ 完整可用 | DMG，自动下载 + **自动准备 Java** + 启动 |
+| Linux | ✅ 完整可用 | AppImage / 源码运行，自动下载 + 自动准备 Java + 启动 |
 | Android | ✅ 可游玩 | APK 可安装，**v2.1.0 起内置游戏引擎（PojavLauncher 内核）**：下载版本后可直接在手机上启动游玩 |
 | iOS | ⚠️ 侧载可用 | v2.2.0 起提供 **未签名 IPA**（云端 macOS 自动构建），需 AltStore / Sideloadly / TrollStore 侧载；支持版本浏览、下载与文件管理，游戏文件位于「文件」App → ecraft launcher；**启动游戏**请配合 [PojavLauncher iOS](https://github.com/PojavLauncherTeam/PojavLauncher_iOS) |
 
