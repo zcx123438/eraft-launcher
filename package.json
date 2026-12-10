@@ -30,6 +30,18 @@
     "directories": {
       "output": "dist_electron"
     },
+    "files": [
+      "main.js",
+      "preload.js",
+      "netlib.js",
+      "javalib.js",
+      "package.json",
+      "src/**/*",
+      "node_modules/**/*",
+      "!node_modules/@capacitor/**",
+      "!src/**/*.map",
+      "!**/.DS_Store"
+    ],
     "win": {
       "target": [
         "nsis",
